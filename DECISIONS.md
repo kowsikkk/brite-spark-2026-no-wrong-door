@@ -260,3 +260,29 @@ The gateway therefore:
 * Keeps the architecture independent enough to accommodate future requirements.
 
 The goal is not simply to combine two APIs. The goal is to provide a unified resident view that remains useful even when one of the underlying systems is having a bad day.
+
+
+## 16. Day 2 Requirement Change: Benefits Register 40% Failure Rate
+
+### What Changed
+On Day 2, the Benefits Register permanently degraded to fail on approximately **40% of all requests** (up from 15%), configured via:
+```bash
+python3 services/xml_service.py --port 8082 --failure-rate 0.40
+```
+
+### What We Changed
+1. **Service Startup Scripts**: Updated `scripts/run_services.bat` and `services/run_both.sh` default failure rate to `0.40`.
+2. **Retry Probability Analysis & Boundary**:
+   - At a 40% failure rate, a single attempt has a $0.40$ probability of failure.
+   - With 3 bounded attempts (1 initial + 2 retries), the probability of all attempts failing is $(0.40)^3 = 6.4\%$.
+   - When all attempts fail, the gateway immediately degrades gracefully, returning the resident profile with `degraded: true` and failure metadata.
+3. **Role of Caching**: In-memory caching with a 60-second TTL becomes even more critical at 40% failure rate. Once a successful call completes, subsequent requests are served from cache in $< 1\text{ms}$ with zero failures, avoiding repeated exposure to the 40% failure rate.
+
+### What We Chose NOT to Change
+1. **No Architectural Changes to Aggregator or Adapters**: Because the Day 1 architecture strictly decoupled the `BenefitsRegisterAdapter` and implemented graceful degradation as a first-class contract, the system absorbed the 40% failure rate without altering application logic or API schemas.
+2. **No Unbounded Retries**: We did not increase retries to excessive numbers (e.g. 10 retries). Because the XML service latency is 0.7–2.4 seconds per call, 10 retries would cause 20+ second response times. Bounding retries at 3 attempts and returning partial data within 3–5 seconds is far more usable for front-line staff than freezing the gateway.
+
+### What We Would Have Done Differently If Known in Advance
+If a permanent 40% failure rate had been known in advance:
+1. **Proactive Background Cache Refresh**: An asynchronous worker could poll the Benefits Register in the background to keep the cache warm, eliminating user-facing latency spikes and failure exposure.
+2. **Stale Cache Serving on Exhausted Retries**: If all retries fail during an outage, serving the last-known-good stale record with an explicit `"stale": true` flag in the metadata would provide staff with historical benefit data rather than an empty list.
